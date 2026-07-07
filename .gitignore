@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# 虚拟环境
+.venv/
+adkenv/
+
+# 环境配置(每个环境自己的,不入库;模板见 .env.example 与 decompose_agent/.env.example)
+.env
+
+# ADK / 部署临时产物
+.adk/
+*_tmp*/
+
+# 生成 / 输出物
+output/
+mock_out/
+*.log
+
+# 图片(测试样图 + 生成图,不入库)
+*.png
+*.jpg
+*.jpeg

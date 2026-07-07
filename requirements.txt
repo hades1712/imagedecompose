@@ -1,0 +1,6 @@
+google-adk>=2.0
+google-genai
+google-cloud-storage
+pydantic>=2
+Pillow>=10
+python-dotenv
