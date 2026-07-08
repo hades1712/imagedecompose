@@ -1,0 +1,20 @@
+[project]
+name = "image-decompose"
+version = "0.1.0"
+description = "角色概念图 → 部件拆解 → 标注自检 → 四视图,面向 3D 建模的拆图助手(ADK 2.0 动态工作流,Nano Banana Pro 出图)"
+requires-python = ">=3.11"
+dependencies = [
+    "google-genai",
+    "google-cloud-storage",
+    "pydantic>=2",
+    "Pillow>=10",
+    "python-dotenv",
+    "a2a-sdk>=0.3.4,<0.4",
+]
+
+[tool.agents-cli]
+agent_directory = "decompose_agent"
+region = "us-central1"
+base_template = "adk"
+deployment_target = "agent_runtime"
+language = "python"

@@ -52,7 +52,33 @@ legou-image-decompose/
 └── .env.example
 ```
 
-## 快速开始
+## 前置条件
+
+- 一个启用了 **Billing** 的 GCP 项目(脚本会自动开启 Vertex AI / Storage / Discovery Engine API)
+- `gcloud` CLI 已登录且配好 ADC:
+  ```bash
+  gcloud auth login
+  gcloud auth application-default login
+  ```
+- Python ≥ 3.11(无需 API Key,鉴权全走 ADC)
+
+## 一键部署(Agent Engine,可选注册 Gemini Enterprise)
+
+```bash
+# 部署到你的项目(自动:开API → 建桶 → 双授权 → 部署引擎)
+bash deploy.sh <PROJECT_ID>
+
+# 部署并注册到 Gemini Enterprise(APP_ID 可用 agents-cli publish gemini-enterprise --list 查看)
+bash deploy.sh <PROJECT_ID> --ge <GE_APP_ID>
+
+# 更新已部署的引擎(原地更新,GE 无需重新注册)
+bash deploy.sh <PROJECT_ID> --engine-id <ENGINE_ID>
+```
+
+部署完成后在输出的 Playground 链接里即可对话测试;资源创建细节见 `setup.sh`
+(桶需给运行时 SA **写** + GE SA **读** 双授权,脚本已自动处理)。
+
+## 本地快速开始
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
