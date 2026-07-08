@@ -1,165 +1,205 @@
-# legou-image-decompose
+# Image Decompose Assistant · 拆图助手
 
-用 **Google ADK 2.0 动态工作流** 实现的「角色概念图 → 拆图 → 标注 → 自检 → 四视图」流水线,面向 3D 建模拆图场景。
+**[English](#english) | [中文](#中文)**
 
-核心特点:
-- **多图输入**:一次可传 主图 + 参考图(其他角度 / 部件特写)+ 用户手绘标注图,由 `classify` 自动判定角色。
-- **拆图**:`gemini-3.5-flash` 看图输出结构化部件清单(含 **bbox 坐标** 与 **左右对称** 标记),温度 0.2。
-- **标注(纯代码)**:PIL 按 bbox 画框 + 短 `P1/P2` 标签(最小遮挡);组件全名(legend)作为**文本**随数据流走,不烤进图。
-- **自检闭环(critic)**:Gemini 看 原图+标注图+清单,**名称错→直接改名**、**漏标→给 bbox 追加新框**,干净即退出。
-- **用户标注合并**:识别用户框/圈出的部件;与已有部件重叠(IoU≥0.4)则**合并去重**,否则追加。
-- **四视图**:按 bbox **抠出该部件**当比例锚点(+ 绑定的部件参考图)喂 `gemini-3-pro-image`(Nano Banana Pro),保证**组件自身比例不失真**。
-- **落盘**:标注图、各部件四视图、`parts.json`(含描述文本 + legend)一并输出到 GCS 或本地。
+One character concept image + a short conversation → a full set of model-ready part assets.
+一张角色概念图,聊几句,拿到可直接建模的全套拆件资产。
 
-## 流程
+---
 
-```
-多图 ─▶ classify(判定 主图/全局参考/部件参考/用户标注)
-          │  (Phase A: AUTO_CONFIRM 自动采纳;Phase B 将做 adk web 交互确认)
-          ▼
-     decompose(主图 + 全局参考 → parts: id/name/description/symmetric/boxes)
-          ▼
-     用户标注 → detect_mark → _merge_mark(去重合并进 parts)
-          │
-          ▼  ┌──────────── loop (≤ MAX_ITERS) ────────────┐
-     annotate(PIL 画 P 框) ─▶ critic ──complete?──no─(改名/补漏)─┘
-          │ yes
-          ▼
-     four_view(每部件: 裁切图 + 绑定参考图, 并发) ─▶ GCS / 本地
-          ▼
-     parts.json(描述+legend) + 标注图 + 四视图
-```
+<a id="english"></a>
+## English
 
-整个闭环就是 [`decompose_agent/nodes.py`](decompose_agent/nodes.py) 里 `pipeline` 节点的一段普通 `for` 循环 —— 这是 ADK 2.0 动态工作流相对 1.x `LoopAgent` + `escalate` 的主要简化。
+Built for 3D modeling / art teams: upload a character concept image and the agent decomposes it into individually modelable parts (with bounding boxes and symmetry flags), draws an annotated image for you to review and edit, then generates an **orthographic four-view sheet** (front/back/left/right) for every part — all through multi-turn conversation. Deploys to Vertex AI Agent Engine and registers into **Gemini Enterprise**.
 
-## 目录
+Powered by **Google ADK 2.0 dynamic workflow** + **Nano Banana Pro (gemini-3-pro-image)**.
+
+### ✨ What you get
+
+- **Decompose in one sentence**: upload a concept image → get a part list (P1 head, P2 pauldron, …), each with a name, a modelable description (including 3D topology like "wraps around the waist" / "extends over the back"), bbox coordinates and a symmetry flag;
+- **Review via annotated image**: precise PIL-drawn boxes; edit conversationally — rename / delete / merge / **split** (upload a marked image to carve out sub-parts) / view & edit descriptions;
+- **Four-views stream in one by one**: say "all" and each part's four-view sheet appears as it finishes; unhappy with one? "Redo P5, proportions are squashed" regenerates it with your note;
+- **Accurate back sides**: attach a back/other-angle reference image — decomposition, self-check and four-view generation all use it for surfaces invisible in the main image;
+- **Visible reasoning**: the model's thinking streams in during decomposition and self-check;
+- **Complete deliverables**: `parts.json` (structured list) + annotated image + all four-view sheets, stored in GCS.
+
+### 🗣️ Conversation flow (inside Gemini Enterprise)
 
 ```
-legou-image-decompose/
-├── decompose_agent/
-│   ├── agent.py      # root_agent = Workflow([(START, pipeline)])
-│   ├── nodes.py      # classify / detect_mark / decompose / annotate / critic / four_view / pipeline
-│   ├── prompts.py    # 所有面向模型的提示词(拆图/分类/标注识别/critic/四视图)
-│   ├── draw.py       # PIL 画框、裁切(比例锚点)、IoU、legend
-│   ├── gemini.py     # google-genai 封装(结构化 JSON + 生图,支持 temperature)
-│   ├── gcs.py        # 输出(PNG + JSON),GCS / 本地 / mock 自动切换
-│   ├── schemas.py    # Pydantic: Part / Parts / Critique / ImageRoles / MissingPart ...
-│   ├── mock.py       # 离线 mock 后端
-│   └── config.py     # 模型 id、温度、开关、惰性 client
-├── run_local.py      # 命令行跑法(支持多图)
-├── output/           # 拷出来方便看的样例产物(git 忽略 *.png)
-├── requirements.txt
-└── .env.example
+🧑 upload concept image (+ optional back-view reference)
+🤖 classifies image roles, asks you to confirm
+🧑 "confirm"                    → 🤖 decompose + self-check → annotated image + part list
+🧑 edit the list (repeatable): rename / delete / merge / split / view & edit descriptions
+🧑 "confirm" → "all" or "P1,P4" → 🤖 four-view sheets stream in one by one
+🧑 "redo P5, remove the extra skirt" (repeatable) / "done"
+🤖 done ✅ parts.json + annotated image + all four-views
 ```
 
-## 前置条件
+### 🚀 One-command deploy
 
-- 一个启用了 **Billing** 的 GCP 项目(脚本会自动开启 Vertex AI / Storage / Discovery Engine API)
-- `gcloud` CLI 已登录且配好 ADC:
-  ```bash
-  gcloud auth login
-  gcloud auth application-default login
-  ```
-- Python ≥ 3.11(无需 API Key,鉴权全走 ADC)
-
-## 一键部署(Agent Engine,可选注册 Gemini Enterprise)
+**Prerequisites**: a GCP project with billing enabled; `gcloud` logged in with ADC (`gcloud auth login && gcloud auth application-default login`); Python ≥ 3.11. No API keys required.
 
 ```bash
-# 部署到你的项目(自动:开API → 建桶 → 双授权 → 部署引擎)
+# Deploy into your project (auto: enable APIs → create bucket → grant IAM → deploy engine)
 bash deploy.sh <PROJECT_ID>
 
-# 部署并注册到 Gemini Enterprise(APP_ID 可用 agents-cli publish gemini-enterprise --list 查看)
+# Deploy and register into Gemini Enterprise
 bash deploy.sh <PROJECT_ID> --ge <GE_APP_ID>
 
-# 更新已部署的引擎(原地更新,GE 无需重新注册)
+# Update an existing engine in place (no GE re-registration needed)
 bash deploy.sh <PROJECT_ID> --engine-id <ENGINE_ID>
 ```
 
-部署完成后在输出的 Playground 链接里即可对话测试;资源创建细节见 `setup.sh`
-(桶需给运行时 SA **写** + GE SA **读** 双授权,脚本已自动处理)。
+Open the printed Playground link to chat. Resource details are in `setup.sh` — the artifact bucket needs **write** for the Agent Engine runtime SA and **read** for the Gemini Enterprise SA; the script grants both automatically.
 
-## 本地快速开始
+### 💻 Local quick start (no deploy)
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env      # set GOOGLE_CLOUD_PROJECT / GCS_BUCKET
+gcloud auth application-default login
 
-cp .env.example .env        # 填 GOOGLE_CLOUD_PROJECT / GOOGLE_CLOUD_LOCATION / GCS_BUCKET
-gcloud auth application-default login   # Vertex AI + GCS 共用 ADC 凭证
-
-# 单图
-python run_local.py main.jpg
-# 多图:主图 + 参考图 + 用户标注图(角色自动判定)
-python run_local.py main.jpg ref_headpiece.png marked.png
-
-# 可视化调试(在本目录的上一级运行)
-adk web .
+python run_local.py main.jpg                          # single image, fully automatic
+python run_local.py main.jpg back_view.png marked.png # multi-image (roles auto-classified)
+adk web ..                                            # visual multi-turn debugging
 ```
 
-> 模型:`TEXT_MODEL=gemini-3.5-flash`(拆图/分类/critic)、`IMAGE_MODEL=gemini-3-pro-image`(四视图,即 Nano Banana Pro)。
-> ⚠️ Vertex 上 Nano Banana Pro 的 id 是 `gemini-3-pro-image`(**无** `-preview`)。
+Zero-cost dry run (no GCP, LLM/image-gen mocked): `MOCK=1 python run_local.py main.jpg`
 
-## 环境变量 / 开关
+### 🧠 How it works
 
-| 变量 | 作用 | 默认 |
-|---|---|---|
-| `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION` | Vertex AI(ADC 鉴权,无需 API key) | — / `global` 建议 |
-| `GCS_BUCKET` | 输出 bucket | — |
-| `TEXT_MODEL` / `IMAGE_MODEL` | 文本 / 图像模型 id | `gemini-3.5-flash` / `gemini-3-pro-image` |
-| `TEXT_TEMPERATURE` | 文本模型温度 | `0.2` |
-| `MAX_ITERS` | annotate↔critic 闭环上限 | `3` |
-| `SKIP_FOURVIEW=1` | 只跑到 critic,不生成四视图(省钱 dry run) | 关 |
-| `LOCAL_OUTPUT_DIR=/dir` | **真实模型**但把图/JSON 写本地(绕开 GCS,如账单关闭时) | 关 |
-| `AUTO_CONFIRM` | 多图角色分类自动采纳(Phase A);Phase B 的 HITL 会读它 | 开 |
-| `MOCK=1` / `MOCK_OUT=dir` / `MOCK_FAIL_ITERS=N` | 离线 mock(见下) | 关 |
-
-## 输出
-
-`run_local.py` 打印最终 JSON;同时在输出目录写 `parts.json` + 标注图 + 四视图:
-
-```json
-{
-  "run_dir": "decompose/<invocation_id>",
-  "iterations": 2,
-  "classification": [{"index": 0, "role": "main"}, {"index": 1, "role": "part_ref", "part_hint": "角"}],
-  "user_marks": [{"name": "腰佩", "action": "merged", "into": "P10", "iou": 0.94}],
-  "parts": [{"id": "P1", "name": "...", "description": "...", "symmetric": false, "boxes": [[y0,x0,y1,x1]]}],
-  "legend": {"P1": "...", "P2": "..."},
-  "parts_uri": "gs://.../parts.json",
-  "annotated_uri": "gs://.../annotated_iter1.png",
-  "four_views": [{"id": "P1", "name": "...", "uri": "gs://.../fourview_P1.png"}]
-}
+```
+images ─▶ classify (main / global-ref / part closeup / user-marked)
+            ▼
+       decompose (main + refs → parts: name / description(3D topology) / bbox / symmetry)
+            ▼  ┌──────── self-check loop (≤ MAX_ITERS) ────────┐
+       annotate (PIL boxes) ─▶ critic (fix names/descriptions, find misses) ──not clean─┘
+            ▼ clean
+       multi-turn editing (rename/delete/merge/split/edit-desc, HITL state machine)
+            ▼
+       four_view × N (concurrency-limited, streamed one by one):
+         part crop (scale anchor) + full image (style anchor) + back refs + closeups → Nano Banana Pro
+            ▼
+       parts.json + annotated image + four-view sheets (GCS)
 ```
 
-产物目录结构:
+- **Architecture**: ADK 2.0 dynamic workflow — a single `pipeline` node on the graph; sub-nodes are dispatched dynamically with `ctx.run_node` driven by a session-state machine (same pattern as the official `workflows/dynamic_nodes` sample);
+- **bbox-driven**: coordinates come from the text model; annotation is deterministic PIL drawing (accurate & free); the same boxes anchor four-view cropping;
+- **Image is the ground truth**: four-view prompts state that text descriptions are auxiliary — on conflict the image wins; text only supplements invisible surfaces;
+- **Streaming**: each finished four-view sheet is pushed as an independent event (incremental streaming), immune to single-response size limits;
+- **Images by reference**: generated images live in GCS; events carry gs:// references and download links, keeping responses lightweight.
+
+---
+
+<a id="中文"></a>
+## 中文
+
+面向 3D 建模/美术团队:上传角色原画,Agent 自动把它拆成可独立建模的部件清单(带边界框与左右对称标记),画出标注图供你确认修改,最后为每个部件生成**正交四视图**(前/后/左/右)——全程多轮对话即可完成,支持部署到 Vertex AI Agent Engine 并注册进 **Gemini Enterprise** 直接使用。
+
+基于 **Google ADK 2.0 动态工作流** + **Nano Banana Pro(gemini-3-pro-image)** 构建。
+
+### ✨ 你能得到什么
+
+- **一句话拆图**:上传概念图 → 自动拆出部件清单(P1 头部、P2 肩甲…),每件含中文名称、可建模描述(含"环绕一圈/延伸后背"等 3D 走向)、bbox 坐标、对称标记;
+- **标注图确认**:PIL 精确画框的标注图,支持对话式修改——改名/删除/合并/**拆分**(上传框选图拆出子件)/查看与修改描述;
+- **四视图逐张流式生成**:说"全部"后每个部件的四视图一张张实时出现;不满意说"P5 重出,比例压扁了"即可带要求重做;
+- **背面画得准**:附一张背面/其他角度参考图,拆解、自检、四视图全流程都会用它补主图看不到的背面;
+- **模型思考可见**:拆解与自检阶段,模型的推理过程以思考样式流式展示;
+- **产物齐全**:`parts.json`(结构化清单)+ 标注图 + 全部四视图,存 GCS 可直接下载。
+
+### 🗣️ 使用流程(在 Gemini Enterprise 里)
+
 ```
-<run_dir>/
-├── parts.json              # 部件清单(含 description 文本)+ legend
-├── annotated_iter*.png     # 标注图(每轮一张)
-└── fourview_P1.png ...     # 各部件四视图
+🧑 上传角色概念图(可附背面/其他角度参考图)
+🤖 判定各图角色,请你确认
+🧑 「确认」                    → 🤖 自动拆件 + 自检,回【标注图 + 部件清单】
+🧑 编辑清单(可反复):改名/删/合并/拆分/看描述/改描述
+🧑 「确认」→「全部」或「P1,P4」  → 🤖 四视图一张张实时生成
+🧑 「P5 重出,去掉多余裙边」(可反复) / 「结束」
+🤖 完成 ✅ parts.json + 标注图 + 全部四视图
 ```
 
-## 关键设计点
+### 🚀 一键部署
 
-- **bbox 驱动**:decompose 直接出坐标 → 标注用 **PIL 画框**(准、免费、确定性),而非让图像模型画框;坐标还用于**四视图抠图比例锚点**。
-- **对称件算一件**:左右成对(肩甲/护臂/护腿…)`symmetric=true`、`boxes` 给两个框、同一个 P 标签。
-- **四视图只喂裁切图**:不喂整张原图,避免图像模型重绘整个角色;裁切图自带该部件真实长宽比。
-- **参考图两级**:全局参考进 `decompose`;部件参考按名字绑定进对应部件的 `four_view`。
-- **重试 / 可恢复**:各 LLM/生图节点带 `RetryConfig`;`pipeline` 设 `rerun_on_resume=True`,配合 ADK 2.0 自动 checkpoint,resume 跳过已成功节点;GCS 目录用 `ctx.invocation_id` 命名,路径稳定。
-- **bytes 传递**:当前 `InMemoryRunner` 节点间直接传 bytes。换持久化/分布式 SessionService 时,建议节点只返回 URI、下游按需重拉,避免 checkpoint 膨胀。
-
-## Mock 模式(零成本、不连 GCP)
-
-不烧钱、不需要 project/bucket,就能端到端验证数据流和闭环。Gemini 调用换成固定 JSON,Nano Banana Pro 换成 stdlib 纯色占位 PNG,输出写本地 `mock_out/`。(注:`annotate` 本身是真实 PIL 画框,mock 只替换 LLM/生图。)
+**前置条件**:启用 Billing 的 GCP 项目;`gcloud` 已登录并配好 ADC(`gcloud auth login && gcloud auth application-default login`);Python ≥ 3.11。无需任何 API Key。
 
 ```bash
-MOCK=1 python run_local.py main.jpg                        # 跑一遍
-MOCK=1 MOCK_FAIL_ITERS=1 python run_local.py main.jpg      # critic 先报“没标全”,循环 2 轮
+# 部署到你的项目(自动:开 API → 建桶 → 授权 → 部署 Agent Engine)
+bash deploy.sh <PROJECT_ID>
+
+# 部署并注册到 Gemini Enterprise
+bash deploy.sh <PROJECT_ID> --ge <GE_APP_ID>
+
+# 更新已部署引擎(原地更新,GE 无需重新注册)
+bash deploy.sh <PROJECT_ID> --engine-id <ENGINE_ID>
 ```
 
-## 已知事项 / 路线
+部署完成后打开输出的 Playground 链接即可对话;GCP 资源细节见 `setup.sh`(artifact 桶需
+Agent Engine 运行时 SA **写** + Gemini Enterprise SA **读**,脚本已自动双授权)。
 
-- **Phase B(待做)**:把多图角色确认做成 `adk web` 里真正的 HITL 暂停(`RequestInput`,`AUTO_CONFIRM=0` 生效)。当前 Phase A 是自动采纳分类结果。
-- **裁切质量**:四视图裁切依赖 bbox 贴合;若某框与邻件重叠,裁切图可能夹带邻件。必要时可加掩膜抠图 / 收紧框。
-- **GCS 账单**:若项目结算关闭,GCS 上传会 403;临时用 `LOCAL_OUTPUT_DIR` 写本地,恢复后去掉即可(代码不变)。
+### 💻 本地快速开始(不部署)
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env      # 填 GOOGLE_CLOUD_PROJECT / GCS_BUCKET
+gcloud auth application-default login
+
+python run_local.py main.jpg                          # 单图一次性全自动
+python run_local.py main.jpg back_view.png marked.png # 多图(角色自动判定)
+adk web ..                                            # 可视化多轮调试
 ```
+
+零成本试跑(不连 GCP,LLM/生图全 mock):`MOCK=1 python run_local.py main.jpg`
+
+### 🧠 工作原理
+
+```
+多图 ─▶ classify(判定 主图/全局参考/部件特写/用户标注)
+          ▼
+     decompose(主图+参考 → 部件清单: 名称/描述(含3D走向)/bbox/对称)
+          ▼  ┌────────── 自检循环 (≤ MAX_ITERS) ──────────┐
+     annotate(PIL 画框) ─▶ critic(校名/修描述/补漏) ──未通过─┘
+          ▼ 通过
+     多轮对话编辑(改名/删/合并/拆分/改描述, HITL 状态机)
+          ▼
+     four_view × N(限并发,逐张流式):
+       裁切图(比例锚) + 主图(风格锚) + 背面参考 + 部件特写 → Nano Banana Pro
+          ▼
+     parts.json + 标注图 + 四视图(GCS)
+```
+
+- **架构**:ADK 2.0 动态工作流——图上只有一个 `pipeline` 节点,内部用 `ctx.run_node` 按会话状态机动态调度各子节点(官方 `workflows/dynamic_nodes` 同款模式);
+- **bbox 驱动**:坐标由文本模型产出,标注用 PIL 确定性画框(准、免费),同一坐标再用于四视图裁切比例锚点;
+- **以图为准**:四视图提示词明确"文字描述是辅助,与图冲突以图为准;描述只补充图上看不到的背面";
+- **流式**:四视图每完成一张即以独立事件推送(增量流式),不受单响应体积限制;
+- **图片走引用**:生成图存 GCS,事件里只带 gs:// 引用与下载链接,响应轻量。
+
+### 📁 目录 / Directory
+
+```
+├── deploy.sh / setup.sh   # 一键部署 / GCP 资源与授权(幂等) · one-command deploy / idempotent GCP setup
+├── decompose_agent/       # Agent 本体 · the agent
+│   ├── agent.py           #   root_agent = Workflow([(START, pipeline)])
+│   ├── nodes.py           #   全部节点 + 多轮状态机 · all nodes + HITL state machine
+│   ├── prompts.py         #   提示词 · prompts
+│   ├── draw.py / gemini.py / schemas.py / plugins.py / mock.py / config.py
+│   └── requirements.txt   #   运行时依赖(部署打包) · runtime deps (packaged on deploy)
+├── run_local.py           # 本地命令行入口 · local CLI entry
+└── pyproject.toml
+```
+
+### ⚙️ 常用环境变量 / Key env vars
+
+| 变量 Variable | 作用 Purpose | 默认 Default |
+|---|---|---|
+| `TEXT_MODEL` / `IMAGE_MODEL` | 文本/生图模型 · text / image models | `gemini-3.5-flash` / `gemini-3-pro-image` |
+| `AUTO_CONFIRM` | `0`=多轮对话(GE) · multi-turn;`1`=一次性全自动 · one-shot | 部署默认 `0` |
+| `MAX_ITERS` | 标注↔自检循环上限 · self-check loop cap | `3` |
+| `FOURVIEW_CONCURRENCY` | 四视图并发 · four-view concurrency | `4` |
+| `SKIP_FOURVIEW=1` | 只拆解不出图(省钱)· decompose only | 关 off |
+| `MOCK=1` | 离线零成本验证 · offline mock | 关 off |
+
+> ⚠️ 模型 location 固定走 `global`(Nano Banana Pro 仅 global 提供),与部署 region 自动解耦。
+> Model location is pinned to `global` (required by Nano Banana Pro), decoupled from the deploy region.
