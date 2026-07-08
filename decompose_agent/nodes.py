@@ -311,13 +311,18 @@ async def interpret(ctx: Context, node_input: dict) -> Event:
 # 1. Decompose — Gemini -> structured parts list (with bbox + symmetric)
 # --------------------------------------------------------------------------- #
 @node(retry_config=RetryConfig(max_attempts=CRITIC_RETRIES))
-async def decompose(ctx: Context, node_input: dict) -> Event:
+async def decompose(ctx: Context, node_input: dict):
     contents = [_png(node_input["image"]), types.Part(text="以上为主图。")]
     for r in node_input.get("global_refs") or []:
         contents += [types.Part(text="参考图(其他角度/整体):"), _png(r)]
     contents.append(types.Part(text=prompts.DECOMPOSE))
-    data = gemini.generate_json(contents, Parts)
-    return Event(output={"parts": data["parts"]})
+    # 开 include_thoughts:模型返回【真实思考】;先作为 thought 事件流给 GE(thinking 样式),
+    # 再产出结构化结果。signature 无需处理:我们每次调用独立一发,不回传历史模型回合。
+    data, thoughts = gemini.generate_json(contents, Parts, with_thoughts=True)
+    for t in thoughts:
+        for ev in _thought_events(t):     # partial 打字机 + 最终完整 thought 事件
+            yield ev
+    yield Event(output={"parts": data["parts"]})
 
 
 # --------------------------------------------------------------------------- #
@@ -343,7 +348,7 @@ async def annotate(ctx: Context, node_input: dict) -> Event:
 # 3. Critic — verify annotated image vs legend; fix names / add missing
 # --------------------------------------------------------------------------- #
 @node(retry_config=RetryConfig(max_attempts=CRITIC_RETRIES))
-async def critic(ctx: Context, node_input: dict) -> Event:
+async def critic(ctx: Context, node_input: dict):
     parts = node_input["parts"]
     refs = node_input.get("refs") or []   # 其他角度/背面全身参考图,用于校名/修描述/找背面漏件
     legend = "\n".join(f'{p["id"]}: {p["name"]}' for p in parts)
@@ -355,8 +360,11 @@ async def critic(ctx: Context, node_input: dict) -> Event:
         tag = f"(第{i}张)" if len(refs) > 1 else ""
         contents += [types.Part(text=f"其他角度/背面参考图{tag}:"), _png(r)]
     contents.append(types.Part(text=prompts.CRITIC.format(legend=legend)))
-    data = gemini.generate_json(contents, Critique)
-    return Event(output=data)
+    data, thoughts = gemini.generate_json(contents, Critique, with_thoughts=True)
+    for t in thoughts:
+        for ev in _thought_events(t):     # partial 打字机 + 最终完整 thought 事件
+            yield ev
+    yield Event(output=data)
 
 
 # --------------------------------------------------------------------------- #
@@ -418,6 +426,20 @@ def _artifacts_of(*refs) -> dict:
     return out
 
 
+def _thought_events(text: str, chunk: int = 80):
+    """把一段模型思考流式化(官方 message 样例的 partial 用法):
+    先按块 yield partial=True(GE 打字机式渐显),最后一条【完整文本、非 partial】
+    (ADK LLM 流式同款语义:partial 是瞬时显示,最终完整事件才落会话)。"""
+    for i in range(0, len(text), chunk):
+        yield Event(
+            content=types.Content(role="model",
+                                  parts=[types.Part(text=text[i:i + chunk], thought=True)]),
+            partial=True,
+        )
+    yield Event(content=types.Content(role="model",
+                                      parts=[types.Part(text=text, thought=True)]))
+
+
 def _gs_to_https(uri: str) -> str | None:
     """gs://bucket/obj -> https://storage.cloud.google.com/bucket/obj(可点击预览/下载)。"""
     if not uri or not uri.startswith("gs://"):
@@ -427,7 +449,8 @@ def _gs_to_https(uri: str) -> str | None:
 
 def _reply(message: str, delta: dict | None = None, refs: list | None = None,
            images: list | None = None, artifacts: dict | None = None,
-           ctx: "Context | None" = None, set_output: bool = True, **extra) -> Event:
+           ctx: "Context | None" = None, set_output: bool = True,
+           thought: bool = False, **extra) -> Event:
     """回复。图优先以 file_data(GCS canonical_uri)承载 + 文本附下载链接:
     - refs: [{filename, version, uri?}, ...]。uri 为 gs:// 时 -> file_data part(响应体只有链接、
       不含字节,GE/前端从 GCS 拉取渲染,比 inline 快一个数量级),并在文本追加
@@ -456,7 +479,9 @@ def _reply(message: str, delta: dict | None = None, refs: list | None = None,
                 links.append(f"[{fn}]({https})")
 
     text = message + ("\n\n" + "  \n".join(links) if links else "")
-    parts = [types.Part(text=text)]
+    # thought=True:该文字 part 标为"思考"(genai 原生字段);GE 走原始 genai 事件,
+    # part.thought 直达前端 → 以 thinking 样式展示,不占正式回答气泡(无需 a2a)。
+    parts = [types.Part(text=text, thought=True) if thought else types.Part(text=text)]
     if file_parts:
         parts.extend(file_parts)
         _log.info("[reply] file_data x%d uri=%s", len(file_parts), file_parts[0].file_data.file_uri)
@@ -831,7 +856,10 @@ async def _dispatch(ctx: Context, imgs: list[bytes], text: str):
         pref_files = st.get("part_ref_files", {})
         part_refs = {h: [await _load_png(ctx, fn) for fn in fns] for h, fns in pref_files.items()}
         global_refs = [await _load_png(ctx, fn) for fn in st.get("global_ref_files", [])]
-        yield _reply(f"开始生成 {len(sel)} 件四视图,逐张给你(生成中请稍候)…", {})
+        # 注意:这里【不能】标 thought——实测轮首带 thought 事件时,GE 疑似进入"思考中"模式,
+        # 把整轮 buffer 到结束才渲染,逐张流式渐显失效(A/B 验证中,见 docs/thinking-and-thought.md §7)。
+        yield _reply(f"开始生成 {len(sel)} 件四视图,逐张给你(生成中请稍候)…", {},
+                     set_output=False)
         async for ev in _stream_fourviews(ctx, main, sel, part_refs, global_refs):
             yield ev
         return

@@ -27,20 +27,41 @@ def generate_json(
     schema: type,
     model: str = TEXT_MODEL,
     temperature: float = TEXT_TEMPERATURE,
-) -> dict:
-    """Call a text/multimodal model and return parsed JSON matching `schema`."""
+    with_thoughts: bool = False,
+) -> dict | tuple[dict, list[str]]:
+    """Call a text/multimodal model and return parsed JSON matching `schema`.
+
+    with_thoughts=True:请求侧开 include_thoughts,让模型返回思考;返回 (data, thoughts)。
+    thoughts 是模型自己产出的 thought part 文本(节点可作为 thought 事件发给 GE 展示)。
+    注:thought_signature 用于【把带思考的模型回合重新发回模型】的多轮场景;我们每次调用都是
+    独立一发(不回传历史模型回合),所以无需保存/回传 signature。"""
     if MOCK:
-        return mock.mock_json(schema)
+        data = mock.mock_json(schema)
+        return (data, []) if with_thoughts else data
+    cfg: dict[str, Any] = dict(
+        response_mime_type="application/json",
+        response_schema=schema,
+        temperature=temperature,
+    )
+    if with_thoughts:
+        # 实测:结构化 JSON 输出下,只开 include_thoughts 不回思考;需同时给 thinking_budget=-1(自动)。
+        cfg["thinking_config"] = types.ThinkingConfig(
+            include_thoughts=True, thinking_budget=-1)
     resp = get_genai_client().models.generate_content(
         model=model,
         contents=contents,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=schema,
-            temperature=temperature,
-        ),
+        config=types.GenerateContentConfig(**cfg),
     )
-    return json.loads(resp.text)
+    if not with_thoughts:
+        return json.loads(resp.text)
+    thoughts: list[str] = []
+    json_text: list[str] = []
+    for p in resp.candidates[0].content.parts:
+        if getattr(p, "thought", None) and p.text:
+            thoughts.append(p.text)          # 模型思考(thought=True 的 part)
+        elif p.text:
+            json_text.append(p.text)         # 正式 JSON 输出
+    return json.loads("".join(json_text) or resp.text), thoughts
 
 
 def generate_image(prompt: str, images: list[bytes]) -> bytes:
