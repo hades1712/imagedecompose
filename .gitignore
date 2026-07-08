@@ -29,3 +29,6 @@ mock_out/
 .deploy_venv/
 deployment_metadata.json
 *.zip
+
+# 内部文档,只留本地不上库
+docs/
