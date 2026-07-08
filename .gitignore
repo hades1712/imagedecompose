@@ -23,3 +23,9 @@ mock_out/
 *.png
 *.jpg
 *.jpeg
+
+# 环境备份 / 部署产物 / 打包物(勿上传)
+.env_*
+.deploy_venv/
+deployment_metadata.json
+*.zip
