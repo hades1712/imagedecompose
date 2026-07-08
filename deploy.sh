@@ -56,8 +56,8 @@ if [[ ! -x "${VENV}/bin/python" ]]; then
   python3 -m venv "${VENV}"
   "${VENV}/bin/pip" -q install --upgrade pip
 fi
-"${VENV}/bin/pip" -q install "google-adk>=2.2.0" google-genai pillow python-dotenv \
-  "a2a-sdk>=0.3.4,<0.4" google-cloud-storage "pydantic>=2"
+"${VENV}/bin/pip" -q install "google-adk>=2.2.0" "google-cloud-aiplatform[agent_engines]" \
+  google-genai pillow python-dotenv "a2a-sdk>=0.3.4,<0.4" google-cloud-storage "pydantic>=2"
 
 # 4) 部署(--engine-id 给了就原地更新,否则新建)
 ARGS=( --project="${PROJECT_ID}" --region="${REGION}" --display_name="${DISPLAY}"
